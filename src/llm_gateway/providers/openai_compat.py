@@ -45,7 +45,7 @@ def check_identity_encoding(provider: str, resp: httpx.Response) -> None:
                     provider, encoding)
         raise GatewayError(502, "upstream_error",
                            "the upstream provider sent a compressed response, which is refused",
-                           type_="server_error")
+                           type_="server_error", billing="unknown")
 
 
 async def read_raw_capped(resp: httpx.Response, cap: int) -> bytes:
@@ -171,7 +171,7 @@ async def _close(resp: httpx.Response) -> None:
 def _timeout_error(provider: str, exc: Exception) -> GatewayError:
     log.warning("upstream timeout provider=%s kind=%s", provider, type(exc).__name__)
     return GatewayError(504, "deadline_exceeded", "the upstream provider timed out",
-                        type_="server_error")
+                        type_="server_error", billing="unknown")
 
 
 def _unavailable(provider: str, exc: Exception) -> GatewayError:
@@ -183,7 +183,7 @@ def _unavailable(provider: str, exc: Exception) -> GatewayError:
 def _bad_upstream(provider: str, why: str) -> GatewayError:
     log.warning("upstream protocol error provider=%s why=%s", provider, why)
     return GatewayError(502, "upstream_error", "the upstream provider sent an invalid response",
-                        type_="server_error")
+                        type_="server_error", billing="unknown")
 
 
 def _upstream_message(content: bytes) -> str | None:

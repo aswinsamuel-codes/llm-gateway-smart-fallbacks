@@ -46,6 +46,29 @@ class StreamOutcome:
     client_disconnected: bool = False
     usage: dict[str, Any] | None = None
     events: int = field(default=0)
+    output_bytes: int = 0  # generated text seen, for an estimate when usage never arrives
+
+
+def _generated_bytes(chunk: dict[str, Any]) -> int:
+    """UTF-8 bytes of generated text in one chunk: content, refusal, tool call parts."""
+    total = 0
+    choices = chunk.get("choices")
+    if not isinstance(choices, list):
+        return 0
+    for choice in choices:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            continue
+        for key in ("content", "refusal"):
+            if isinstance(delta.get(key), str):
+                total += len(delta[key].encode("utf-8"))
+        for call in delta.get("tool_calls") or []:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict):
+                for key in ("name", "arguments"):
+                    if isinstance(fn.get(key), str):
+                        total += len(fn[key].encode("utf-8"))
+    return total
 
 
 class CommittedStream:
@@ -71,10 +94,17 @@ class CommittedStream:
         self._request_id = request_id
         self.outcome = StreamOutcome()
 
+    async def aclose(self) -> None:
+        """Close the upstream response. Idempotent; safe if body() never started."""
+        with anyio.CancelScope(shield=True):
+            await self._resp.aclose()
+
     def _frame(self, data: str) -> bytes | None:
         chunk = json.loads(data)
+        self.outcome.output_bytes += _generated_bytes(chunk)
+        if isinstance(chunk.get("usage"), dict):
+            self.outcome.usage = chunk["usage"]
         if is_usage_only(chunk):
-            self.outcome.usage = chunk.get("usage")
             if not self._client_wants_usage:
                 return None
         self.outcome.events += 1
@@ -179,13 +209,13 @@ async def commit(
                 if data == "[DONE]":
                     raise GatewayError(502, "upstream_error",
                                        "the upstream stream ended before any output",
-                                       type_="server_error")
+                                       type_="server_error", billing="unknown")
                 try:
                     chunk = json.loads(data)
                 except ValueError as exc:
                     raise GatewayError(502, "upstream_error",
                                        "the upstream provider sent an invalid response",
-                                       type_="server_error") from exc
+                                       type_="server_error", billing="unknown") from exc
                 buffered.append(data)
                 if is_visible(chunk):
                     return CommittedStream(
@@ -194,17 +224,17 @@ async def commit(
                         deadline=deadline, request_id=request_id,
                     )
         raise GatewayError(502, "upstream_error", "the upstream stream ended before any output",
-                           type_="server_error")
+                           type_="server_error", billing="unknown")
     except TimeoutError:
         await resp.aclose()
         raise GatewayError(504, "deadline_exceeded",
                            "the upstream provider sent no output in time",
-                           type_="server_error") from None
+                           type_="server_error", billing="unknown") from None
     except (httpx.TransportError, httpx.StreamError, SSEProtocolError):
         with anyio.CancelScope(shield=True):
             await resp.aclose()
         raise GatewayError(502, "upstream_error", "the upstream stream was interrupted",
-                           type_="server_error") from None
+                           type_="server_error", billing="unknown") from None
     except BaseException:
         with anyio.CancelScope(shield=True):
             await resp.aclose()

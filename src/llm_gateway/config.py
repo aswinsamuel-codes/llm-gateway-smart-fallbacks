@@ -70,6 +70,31 @@ class UpstreamSettings(_Strict):
     max_event_bytes: int = Field(1_048_576, ge=1024)
 
 
+class DatabaseSettings(_Strict):
+    # PostgreSQL 18, native on Windows for the MVP. Role names are fixed (gw_app serves,
+    # gw_owner migrates and administers); only their passwords are secrets.
+    host: str = "127.0.0.1"
+    port: int = Field(5434, ge=1, le=65535)
+    name: str = Field("llm_gateway", pattern=r"^[a-z][a-z0-9_]{0,62}$")
+    # The *_env fields name a variable in .env; they are not passwords themselves.
+    app_password_env: str = "LLM_GATEWAY_DB_APP_PASSWORD"  # noqa: S105 (a variable name)
+    owner_password_env: str = "LLM_GATEWAY_DB_OWNER_PASSWORD"  # noqa: S105 (a variable name)
+    pool_max: int = Field(10, ge=1, le=100)
+    connect_timeout_ms: int = Field(2000, ge=1)
+    statement_timeout_ms: int = Field(2000, ge=1)
+    settle_attempts: int = Field(3, ge=1, le=10)
+
+
+class AuthSettings(_Strict):
+    key_env: Literal["test", "live"] = "test"
+    pepper_env: str = "LLM_GATEWAY_KEY_PEPPER"
+    pepper_version: int = Field(1, ge=1, le=32767)
+    cache_ttl_s: float = Field(10.0, ge=0, le=300)
+    cache_max: int = Field(10_000, ge=1)
+    lookups_per_minute: int = Field(60, ge=1)
+    lookup_burst: int = Field(20, ge=1)
+
+
 class ProviderSettings(_Strict):
     name: str
     kind: Literal["openai_compat"] = "openai_compat"
@@ -80,6 +105,10 @@ class ProviderSettings(_Strict):
 class TargetSettings(_Strict):
     provider: str
     model: str
+    # Micro-USD per 1,000,000 tokens. 0 and 0 = free: no budget hold, still a ledger row.
+    # Bounded ($1M per million tokens) so integer costs always fit a PostgreSQL bigint.
+    input_micro_per_mtok: int = Field(0, ge=0, le=10**12)
+    output_micro_per_mtok: int = Field(0, ge=0, le=10**12)
 
 
 class ModelSettings(_Strict):
@@ -94,6 +123,8 @@ class Settings(_Strict):
     timeouts: TimeoutSettings = TimeoutSettings()
     limits: LimitSettings = LimitSettings()
     upstream: UpstreamSettings = UpstreamSettings()
+    database: DatabaseSettings = DatabaseSettings()
+    auth: AuthSettings = AuthSettings()
     providers: list[ProviderSettings] = Field(min_length=1)
     models: list[ModelSettings] = Field(min_length=1)
 

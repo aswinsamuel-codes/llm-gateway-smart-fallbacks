@@ -21,6 +21,7 @@ class GatewayError(Exception):
         param: str | None = None,
         retryable: bool = False,
         retry_after_s: int | None = None,
+        billing: str = "none",
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -30,6 +31,9 @@ class GatewayError(Exception):
         self.param = param
         self.retryable = retryable
         self.retry_after_s = retry_after_s
+        # Ledger hint (research/03 §3.2): "none" = refused before generation, charge 0;
+        # "unknown" = the provider may have generated and billed, charge the full hold.
+        self.billing = billing
 
 
 def error_payload(

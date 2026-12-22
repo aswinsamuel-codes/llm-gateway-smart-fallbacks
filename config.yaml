@@ -2,7 +2,7 @@
 # Secrets never go in this file: they are named by *_env keys and read from .env.
 # Defaults are starting points [VERIFY], not tuned values.
 
-env: dev                      # dev only in Milestone 1: there is no caller auth yet
+env: dev                      # dev only until v1 operations work lands
 
 server:
   host: 127.0.0.1
@@ -27,6 +27,28 @@ upstream:
   max_response_bytes: 8388608 # non-streaming body, 8 MiB
   max_event_bytes: 1048576    # one SSE line or event, 1 MiB
 
+database:
+  # Native PostgreSQL 18 (MVP). The gateway connects as gw_app; migrations and admin
+  # commands as gw_owner. Passwords live in .env, named here.
+  host: 127.0.0.1
+  port: 5434
+  name: llm_gateway
+  app_password_env: LLM_GATEWAY_DB_APP_PASSWORD      # a variable name, not a value  # pragma: allowlist secret
+  owner_password_env: LLM_GATEWAY_DB_OWNER_PASSWORD  # a variable name, not a value  # pragma: allowlist secret
+  pool_max: 10                # connections per gateway process
+  connect_timeout_ms: 2000    # connect, or wait for a free pooled connection
+  statement_timeout_ms: 2000  # per statement; a hung database becomes 503, not a hang
+  settle_attempts: 3          # tries to settle a hold before leaving it reserved
+
+auth:
+  key_env: test               # accept gw_test_ keys; gw_live_ arrives with real providers
+  pepper_env: LLM_GATEWAY_KEY_PEPPER
+  pepper_version: 1
+  cache_ttl_s: 10             # key lookup cache; also the worst revocation delay for free calls
+  cache_max: 10000            # cached key ids (hits and misses)
+  lookups_per_minute: 60      # database key lookups per client IP for uncached key ids
+  lookup_burst: 20
+
 providers:
   - name: mock-a
     kind: openai_compat
@@ -40,8 +62,12 @@ providers:
 models:
   - alias: demo-chat
     default_max_output: 256   # sent upstream when the caller sends no output cap
-    targets:                  # ordered; Milestone 1 uses only the first (failover is Milestone 4)
+    targets:                  # ordered; only the first is used until failover (Milestone 4)
       - provider: mock-a
         model: mock-small
+        input_micro_per_mtok: 3000000    # illustrative $3 per million input tokens
+        output_micro_per_mtok: 15000000  # illustrative $15 per million output tokens
       - provider: mock-b
         model: mock-small
+        input_micro_per_mtok: 3000000
+        output_micro_per_mtok: 15000000

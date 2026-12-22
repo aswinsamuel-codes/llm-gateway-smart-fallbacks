@@ -15,6 +15,7 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
+from _db import authed
 from _servers import ServerThread, gateway_settings
 
 from llm_gateway.app import create_app
@@ -25,7 +26,7 @@ PEAK_LIMIT = 8 * 1024 * 1024  # far below the 64 MiB the bomb expands to
 
 
 def ask(gw: ServerThread, marker: str, *, stream: bool) -> httpx.Response:
-    return httpx.post(gw.url + "/v1/chat/completions", timeout=30, json={
+    return authed.post(gw.url + "/v1/chat/completions", timeout=30, json={
         "model": "demo-chat", "stream": stream,
         "messages": [{"role": "user", "content": f"hi {marker}"}]})
 
@@ -109,7 +110,7 @@ def test_endless_sse_line_before_commit_is_502(small_caps_gateway):
 
 
 def test_endless_sse_line_after_commit_ends_the_stream(small_caps_gateway):
-    with httpx.stream("POST", small_caps_gateway.url + "/v1/chat/completions", timeout=30, json={
+    with authed.stream("POST", small_caps_gateway.url + "/v1/chat/completions", timeout=30, json={
             "model": "demo-chat", "stream": True,
             "messages": [{"role": "user", "content": "hi [[mock:long_event kb=2048 after_events=4]]"}]}) as r:
         assert r.status_code == 200

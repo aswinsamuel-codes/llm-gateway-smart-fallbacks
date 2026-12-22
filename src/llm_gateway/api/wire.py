@@ -39,6 +39,8 @@ REJECTED = {
     "service_tier",
 }
 KNOWN = STRUCTURAL | CAPABILITY | SOFT | GATEWAY_OWNED
+MAX_OUTPUT_CAP = 1_000_000
+MAX_N = 128  # OpenAI's own limit
 
 
 def _bad(code: str, message: str, param: str | None = None) -> GatewayError:
@@ -86,6 +88,12 @@ def prepare(body: dict[str, Any], model: ModelSettings, upstream_model: str) -> 
     for k, v in caps.items():
         if not isinstance(v, int) or isinstance(v, bool) or v < 1:
             raise _bad("invalid_request", f"'{k}' must be a positive integer", k)
+        if v > MAX_OUTPUT_CAP:
+            # Bounded so a budget hold can never overflow (and no model goes this high).
+            raise _bad("invalid_request", f"'{k}' must be at most {MAX_OUTPUT_CAP}", k)
+    n = body.get("n")
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_N):
+        raise _bad("invalid_request", f"'n' must be an integer from 1 to {MAX_N}", "n")
     if len(set(caps.values())) > 1:
         raise _bad(
             "invalid_request",

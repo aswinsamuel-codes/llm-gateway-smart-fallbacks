@@ -223,7 +223,7 @@ Example: L = cap = 60,000, T = 10, f = 0.5, k = 1. Healthy bound 660,000; worst 
 | `key_id` | 12 lowercase base32 characters. Public, indexed, safe to log |
 | `secret` | 43 base62 characters (32 random bytes) + 6-character checksum |
 
-**Contract trap:** base64url contains `_`, which breaks splitting on `_`. Secrets must be base62. The checksum rejects typos without a query and makes secret scanning precise: `rg_(live|test)_[a-z2-7]{12}_[0-9A-Za-z]{49}`. It is not a security control; attackers can compute it.
+**Contract trap:** base64url contains `_`, which breaks splitting on `_`. Secrets must be base62. The checksum rejects typos without a query and makes secret scanning precise: `gw_(live|test)_[a-z2-7]{12}_[0-9A-Za-z]{49}`. It is not a security control; attackers can compute it.
 
 | Storage option | Offline attack on a stolen table | Hot-path cost | Verdict |
 |---|---|---|---|

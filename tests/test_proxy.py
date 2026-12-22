@@ -9,18 +9,17 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from _db import authed, default_team
 from _servers import ServerThread, gateway_settings
 
 from llm_gateway.app import create_app
 
 MESSAGES = [{"role": "user", "content": "Say something deterministic."}]
-# The SDK requires a key; Milestone 1 has no caller auth, so any string works.
-DUMMY_KEY = "m1-no-auth"  # pragma: allowlist secret
 
 
 def sdk(gateway: ServerThread) -> openai.OpenAI:
-    # Milestone 1 has no caller keys; the SDK insists on one, so any value works.
-    return openai.OpenAI(base_url=gateway.url + "/v1", api_key=DUMMY_KEY, max_retries=0)
+    """The unmodified OpenAI SDK with a real team key from the test database."""
+    return openai.OpenAI(base_url=gateway.url + "/v1", api_key=default_team().key, max_retries=0)
 
 
 def direct_text(mock: ServerThread, messages: list[dict[str, Any]], **extra: Any) -> str:
@@ -41,7 +40,7 @@ def with_marker(marker: str) -> list[dict[str, str]]:
 
 def raw_stream(gateway: ServerThread, messages: list[dict[str, Any]], **extra: Any) -> tuple[
         httpx.Response, list[str]]:
-    with httpx.stream("POST", gateway.url + "/v1/chat/completions", timeout=10,
+    with authed.stream("POST", gateway.url + "/v1/chat/completions", timeout=10,
                       json={"model": "demo-chat", "messages": messages, "stream": True,
                             **extra}) as r:
         lines = [line for line in r.iter_lines() if line]
@@ -71,7 +70,7 @@ def test_stream_via_openai_sdk_matches_mock_exactly(gateway, mock):
 
 
 def test_gateway_headers_on_json_and_stream(gateway):
-    r = httpx.post(gateway.url + "/v1/chat/completions",
+    r = authed.post(gateway.url + "/v1/chat/completions",
                    json={"model": "demo-chat", "messages": MESSAGES})
     assert r.status_code == 200
     for resp in (r, raw_stream(gateway, MESSAGES)[0]):
@@ -83,13 +82,12 @@ def test_gateway_headers_on_json_and_stream(gateway):
 
 
 def test_caller_headers_never_reach_the_provider(gateway, mock):
-    httpx.post(gateway.url + "/v1/chat/completions",
+    authed.post(gateway.url + "/v1/chat/completions",
                json={"model": "demo-chat", "messages": MESSAGES},
-               headers={"Authorization": "Bearer caller-secret",
-                        "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+               headers={"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
                         "Cookie": "session=1"})
     names = journal(mock)[-1]["header_names"]
-    assert "authorization" not in names  # mock provider has no api_key_env
+    assert "authorization" not in names  # the caller's key never reaches the provider
     assert "traceparent" not in names and "cookie" not in names
 
 
@@ -109,7 +107,7 @@ def test_models_lists_aliases(gateway):
 ])
 def test_bad_requests_rejected_before_upstream(gateway, mock, extra, code):
     body = {"model": "demo-chat", "messages": MESSAGES, **extra}
-    r = httpx.post(gateway.url + "/v1/chat/completions", json=body)
+    r = authed.post(gateway.url + "/v1/chat/completions", json=body)
     assert r.status_code == 400
     assert r.json()["error"]["code"] == code
     assert r.headers["x-should-retry"] == "false"
@@ -123,7 +121,7 @@ def test_unknown_model_is_404(gateway, mock):
 
 
 def test_unsupported_endpoint(gateway):
-    r = httpx.post(gateway.url + "/v1/responses", json={})
+    r = authed.post(gateway.url + "/v1/responses", json={})
     assert r.status_code == 404 and r.json()["error"]["code"] == "unsupported_endpoint"
 
 
@@ -151,7 +149,7 @@ def test_default_output_cap_applies_when_caller_sends_none(mock):
 ])
 @pytest.mark.parametrize("stream", [False, True])
 def test_upstream_status_mapping(gateway, marker, status, code, stream):
-    r = httpx.post(gateway.url + "/v1/chat/completions",
+    r = authed.post(gateway.url + "/v1/chat/completions",
                    json={"model": "demo-chat", "messages": with_marker(marker), "stream": stream})
     assert r.status_code == status
     assert r.json()["error"]["code"] == code
@@ -169,7 +167,7 @@ def test_hang_after_headers_never_commits(mock, stream):
     gw = ServerThread(create_app(settings)).start()
     try:
         started = time.monotonic()
-        r = httpx.post(gw.url + "/v1/chat/completions", timeout=10,
+        r = authed.post(gw.url + "/v1/chat/completions", timeout=10,
                        json={"model": "demo-chat", "stream": stream,
                              "messages": with_marker("[[mock:hang_after_headers]]")})
         elapsed = time.monotonic() - started
@@ -182,7 +180,7 @@ def test_hang_after_headers_never_commits(mock, stream):
 
 def test_hang_headers_times_out(gateway):
     started = time.monotonic()
-    r = httpx.post(gateway.url + "/v1/chat/completions", timeout=15,
+    r = authed.post(gateway.url + "/v1/chat/completions", timeout=15,
                    json={"model": "demo-chat", "stream": True,
                          "messages": with_marker("[[mock:hang_headers]]")})
     assert r.status_code == 504
@@ -194,7 +192,7 @@ def test_unreachable_provider_is_502():
         settings = gateway_settings(f"http://127.0.0.1:{port}")
     gw = ServerThread(create_app(settings)).start()
     try:
-        r = httpx.post(gw.url + "/v1/chat/completions",
+        r = authed.post(gw.url + "/v1/chat/completions",
                        json={"model": "demo-chat", "messages": MESSAGES})
         assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_error"
     finally:
@@ -216,7 +214,7 @@ class ServerThreadless:
 
 
 def test_malformed_first_event_is_502(gateway):
-    r = httpx.post(gateway.url + "/v1/chat/completions",
+    r = authed.post(gateway.url + "/v1/chat/completions",
                    json={"model": "demo-chat", "stream": True,
                          "messages": with_marker("[[mock:malformed_event at_event=0]]")})
     assert r.status_code == 502
@@ -291,7 +289,7 @@ def test_missing_usage_is_still_served(gateway):
 def test_client_disconnect_closes_the_upstream_call(gateway, mock):
     body = {"model": "demo-chat", "stream": True,
             "messages": with_marker("[[mock:ok output_tokens=400 event_interval_ms=20]]")}
-    with httpx.stream("POST", gateway.url + "/v1/chat/completions", json=body, timeout=10) as r:
+    with authed.stream("POST", gateway.url + "/v1/chat/completions", json=body, timeout=10) as r:
         seen = 0
         for line in r.iter_lines():
             seen += bool(line)
@@ -315,7 +313,7 @@ def test_rate_limit_refuses_before_the_provider(mock):
                                                   "burst": 3})
     gw = ServerThread(create_app(settings)).start()
     try:
-        statuses = [httpx.post(gw.url + "/v1/chat/completions",
+        statuses = [authed.post(gw.url + "/v1/chat/completions",
                                json={"model": "demo-chat", "messages": MESSAGES})
                     for _ in range(5)]
         assert [r.status_code for r in statuses] == [200, 200, 200, 429, 429]

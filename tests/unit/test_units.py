@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
+from typing import get_args, get_origin
 
 import pytest
-from pydantic import ValidationError
+import yaml
+from pydantic import BaseModel, ValidationError
 
 from llm_gateway.api import wire
 from llm_gateway.api.errors import GatewayError
@@ -35,20 +37,36 @@ def test_config_rejects_typos_and_dangling_references():
         Settings.model_validate({**good, "models": [
             {"alias": "m", "targets": [{"provider": "missing", "model": "x"}]}]})
     with pytest.raises(ValidationError):
-        Settings.model_validate({**good, "env": "prod"})  # no caller auth before Milestone 2
+        Settings.model_validate({**good, "env": "prod"})  # dev only for now
+
+
+def _setting_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
+    """Every leaf setting, derived from the models, so a new setting cannot be missed."""
+    paths: list[str] = []
+    for name, info in model.model_fields.items():
+        ann = info.annotation
+        if isinstance(ann, type) and issubclass(ann, BaseModel):
+            paths += _setting_paths(ann, f"{prefix}{name}.")
+        elif get_origin(ann) is list and issubclass(get_args(ann)[0], BaseModel):
+            paths += _setting_paths(get_args(ann)[0], f"{prefix}{name}[].")
+        else:
+            paths.append(prefix + name)
+    return paths
 
 
 def test_every_setting_is_documented():
     doc = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
-    keys = ["env", "server.host", "server.port", "server.max_inflight", "timeouts.connect_ms",
-            "timeouts.first_event_ms", "timeouts.stream_idle_ms", "timeouts.total_ms",
-            "limits.backend", "limits.default_rpm", "limits.burst", "limits.max_keys",
-            "upstream.max_response_bytes", "upstream.max_event_bytes",
-            "providers[].name", "providers[].kind", "providers[].base_url",
-            "providers[].api_key_env", "models[].alias", "models[].default_max_output",
-            "models[].targets"]
-    missing = [k for k in keys if f"`{k}`" not in doc]
+    paths = _setting_paths(Settings)
+    assert "database.app_password_env" in paths and "auth.pepper_env" in paths
+    missing = [p for p in paths if f"`{p}`" not in doc]
     assert not missing
+
+
+def test_every_setting_has_a_default_in_config_yaml():
+    shipped = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    for section in ("server", "timeouts", "limits", "upstream", "database", "auth"):
+        model = Settings.model_fields[section].annotation
+        assert set(shipped[section]) == set(model.model_fields), section
 
 
 def test_env_prefers_process_environment_then_dotenv(tmp_path, monkeypatch):
@@ -140,6 +158,13 @@ def test_proxy_depends_only_on_the_rate_limiter_interface():
     app = (ROOT / "src" / "llm_gateway" / "app.py").read_text(encoding="utf-8")
     assert "from llm_gateway.limits import RateLimiter, build_limiter" in app
     assert "InMemoryTokenBucket" not in app and "limits.memory" not in app
+
+
+def test_proxy_depends_only_on_the_store_interfaces():
+    app = (ROOT / "src" / "llm_gateway" / "app.py").read_text(encoding="utf-8")
+    assert "from llm_gateway.store import Store, StoreUnavailable, build_store" in app
+    for word in ("asyncpg", "store.postgres", "PostgresStore"):
+        assert word not in app, word
 
 
 def test_secrets_are_read_only_through_config_env():
