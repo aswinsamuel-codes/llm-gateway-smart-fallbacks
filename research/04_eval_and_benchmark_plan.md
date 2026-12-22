@@ -348,7 +348,7 @@ A text search of the first three found no OpenTelemetry or Prometheus use in the
 - [Locust documentation][loc]
 - [prometheus-client multiprocess mode][mp], [Prometheus instrumentation practices](https://prometheus.io/docs/practices/instrumentation/)
 - [Python `time` module](https://docs.python.org/3/library/time.html)
-- Versions and licences: [VERSION_SNAPSHOT.md](../../../_shared/contracts/VERSION_SNAPSHOT.md)
+- Versions and licences: the author's version snapshot of 2026-12-21 (kept outside this repo); the pinned versions are in `pyproject.toml` and `uv.lock`
 
 [gi]: https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/README.md
 [gl]: https://github.com/open-telemetry/semantic-conventions-genai/blob/main/CHANGELOG.md

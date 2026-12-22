@@ -1,10 +1,11 @@
 [project]
 name = "llm-gateway-smart-fallbacks"
 version = "0.1.0"
-description = "OpenAI-compatible LLM gateway with budgets, rate limits and pre-commit failover"
+description = "Multi-provider LLM gateway: team API keys, a PostgreSQL spend ledger with race-safe budget holds, rate limits and streaming with a commit point"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-license = "MIT"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi==0.168.4",
     "uvicorn==0.58.0",

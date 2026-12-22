@@ -215,7 +215,7 @@ One process is one provider, so killing the process is a real outage. It speaks 
 
 ## 4. Dependencies
 
-Versions come from [VERSION_SNAPSHOT.md](../../../_shared/contracts/VERSION_SNAPSHOT.md). They are candidates until `uv lock` resolves on Windows and Linux `[VERIFY]`. Python 3.11 is what this machine has, and it meets every listed package's minimum.
+Versions come from the author's version snapshot of 2026-12-21 (kept outside this repo). They are candidates until `uv lock` resolves on Windows and Linux `[VERIFY]`. Python 3.11 is what this machine has, and it meets every listed package's minimum.
 
 | Package | Pin | Slice | Why |
 |---|---|---|---|

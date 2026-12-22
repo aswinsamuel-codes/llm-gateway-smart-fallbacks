@@ -175,4 +175,8 @@ httpx through 0.29.0, the latest release, decompresses stacked `Content-Encoding
 | 4. Failover | S4: ordered targets, breaker, scenario table | |
 | 5. Demo | S5: `/metrics`, load script, demo | |
 
-Shared rules: [R&D baseline](../../_shared/contracts/RND_BASELINE.md), [version snapshot](../../_shared/contracts/VERSION_SNAPSHOT.md). Configuration: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Configuration: [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Exact dependency versions: [pyproject.toml](pyproject.toml) and [uv.lock](uv.lock).
+
+## License
+
+[Apache License 2.0](LICENSE).

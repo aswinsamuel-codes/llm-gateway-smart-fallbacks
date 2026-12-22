@@ -7,7 +7,7 @@
 - **Valkey**, not Redis: BSD-3-Clause, works with existing Redis clients, and llm-gateway-smart-fallbacks needs nothing from Redis 8.
 - **WSL is not installed on this machine**, so Docker and Valkey both wait on that prerequisite.
 
-Versions and licences come from [VERSION_SNAPSHOT.md](../../../_shared/contracts/VERSION_SNAPSHOT.md). Web facts were read on 2026-12-21; numbers in brackets refer to [Sources](#sources).
+Versions and licences come from the author's version snapshot of 2026-12-21 (kept outside this repo). Web facts were read on 2026-12-21; numbers in brackets refer to [Sources](#sources).
 
 ## 1. Gateways compared
 
