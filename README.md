@@ -1,6 +1,6 @@
 # LLM Gateway with Smart Fallbacks
 
-**Status: Milestone 1 of the MVP built** (approved 2026-12-22): proxy with JSON and SSE, one upstream, the commit point, a fault-injecting mock provider and an in-process rate limiter. Caller keys, the PostgreSQL ledger, budgets and failover are not built yet. No performance figure in this README has been measured.
+**Status: Milestones 1 and 2 of the MVP built** (approved 2026-12-22; Milestone 2 awaiting sign-off). Milestone 1: proxy with JSON and SSE, one upstream, the commit point, a fault-injecting mock provider and an in-process rate limiter. Milestone 2: hashed team keys, a PostgreSQL 18 ledger in integer micro-USD, and budget holds that parallel requests cannot overspend, tested against a real database. Failover is not built. No performance figure in this README has been measured.
 
 ## What This Project Is
 
@@ -61,8 +61,8 @@ The MVP proves one claim: *a team's traffic survives a killed provider, and its 
 
 - [x] Chat completions, JSON and streaming, on the OpenAI wire format (Milestone 1)
 - [ ] Two fault-injecting mock providers; free-tier hosted providers as optional smoke tests
-- [ ] Hashed team keys created through a CLI
-- [ ] Requests-per-minute limit, in process; hard monthly budget in PostgreSQL
+- [x] Hashed team keys created through a CLI (Milestone 2)
+- [x] Requests-per-minute limit per team, in process; hard monthly budget in PostgreSQL (Milestone 2)
 - [ ] Ordered failover with a commit point; per-process circuit breaker
 - [ ] Reserve and settle ledger with a sweeper for crashed requests; real-PostgreSQL race tests
 - [ ] `/metrics` endpoint; runs natively on Windows without Docker
@@ -81,13 +81,53 @@ The MVP proves one claim: *a team's traffic survives a killed provider, and its 
 | [Benchmarks](benchmarks/README.md) | Method; no results yet |
 | [ADR-001](docs/adr/ADR-001-language-and-build-vs-wrap.md), [ADR-002](docs/adr/ADR-002-routing-and-failover.md), [ADR-003](docs/adr/ADR-003-rate-limit-and-budget-enforcement.md) | Language and build vs wrap; routing and failover; limits and budgets |
 
-## Running it (Milestone 1, native Windows, no Docker)
+## Running it (native Windows, no Docker)
 
-Needs [uv](https://docs.astral.sh/uv/). Python 3.12 is fetched by uv.
+Needs [uv](https://docs.astral.sh/uv/) (Python 3.12 is fetched by uv) and PostgreSQL 18.
 
 ```powershell
 uv sync
 ```
+
+### PostgreSQL 18 (portable, no admin rights)
+
+No installer, no Windows service, no UAC. Download EDB's portable ZIP (`postgresql-18.7-4-windows-x64-binaries.zip` and its `.sha256` from `https://get.enterprisedb.com/postgresql/`), check the SHA-256, and extract it to `D:\pg18` so the binaries are in `D:\pg18\pgsql\bin` (check the EDB Authenticode signature on `postgres.exe`, `initdb.exe`, `pg_ctl.exe` and `psql.exe`). Then:
+
+```powershell
+uv run python scripts/pg_local.py init
+```
+
+```powershell
+uv run python scripts/pg_local.py start
+```
+
+```powershell
+uv run python scripts/pg_local.py bootstrap --generate-missing
+```
+
+```powershell
+uv run llm-gateway migrate
+```
+
+`init` creates `D:\pgdata18`: it generates the `postgres` password straight into `.env` (`LLM_GATEWAY_PG_ADMIN_PASSWORD`, never printed), hands it to `initdb` through a temporary file deleted at once, and sets `listen_addresses = '127.0.0.1'`, `port = 5434`, `shared_buffers = 64MB` and `max_connections = 30`. `start`, `stop` and `status` wrap `pg_ctl` (log: `D:\pgdata18\postgresql.log`); PostgreSQL runs only while you start it. `verify` shows the version, `uuidv7()` and settings. `bootstrap` creates the roles `gw_owner` (migrations, admin) and `gw_app` (the gateway, which can only read keys and call two functions) and the databases `llm_gateway` and `llm_gateway_test`; `--generate-missing` writes random role passwords and a key pepper into `.env` without printing them. **Back up `LLM_GATEWAY_KEY_PEPPER` apart from the database: losing it invalidates every key.** An installed PostgreSQL 18 in `C:\Program Files\PostgreSQL\18\bin` is used if `D:\pg18` is absent.
+
+### Teams, keys and budgets
+
+```powershell
+uv run llm-gateway teams create demo
+```
+
+```powershell
+uv run llm-gateway budgets set --team demo --period month --limit-usd 5.00
+```
+
+```powershell
+uv run llm-gateway keys create --team demo --out secrets/demo.key
+```
+
+The raw key is shown once (or written only to `--out`) and never stored: the database keeps an HMAC of it. Revoke with `uv run llm-gateway keys revoke <key_id>`; paid calls stop as soon as that commits. `uv run llm-gateway ledger check` verifies the budget totals against the holds.
+
+### Serving
 
 ```powershell
 uv run mockllm --port 8190 --seed mock-a
@@ -97,9 +137,9 @@ uv run mockllm --port 8190 --seed mock-a
 uv run llm-gateway
 ```
 
-Then point any OpenAI SDK at `http://127.0.0.1:8100/v1` with model `demo-chat`. Milestone 1 has **no caller keys** (they arrive in Milestone 2), so the SDK's `api_key` can be any string, and the gateway refuses any `env` other than `dev` and binds to `127.0.0.1`.
+Then point any OpenAI SDK at `http://127.0.0.1:8100/v1` with model `demo-chat` and the team key as `api_key`. The gateway binds to `127.0.0.1` and refuses to start if the database is unreachable or the pepper does not match the one keys were made with.
 
-Checks (house rules):
+Checks (house rules). The integration tests need the PostgreSQL 18 setup above; they fail, never skip, without it:
 
 ```powershell
 uv run ruff check .
@@ -118,8 +158,8 @@ Install the secret-scan hook once per clone with `cp scripts/pre-commit .git/hoo
 ### Rate limits versus budgets
 
 - Rate limiting sits behind the abstract `RateLimiter` interface ([limits/base.py](src/llm_gateway/limits/base.py)). The proxy calls only `acquire()`. A Valkey/Redis Lua backend plugs in through `limits.backend` without changing the request path.
-- The current backend is an **in-memory token bucket: limits are per process and reset on restart.** Run one worker. Milestone 1 has no caller keys, so all callers share one bucket.
-- **Money is never decided by the rate limiter.** Durable spend and budget ledgers belong to PostgreSQL 18 (Milestone 2 on), and they survive restarts.
+- The current backend is an **in-memory token bucket: limits are per process and reset on restart.** Run one worker. Each team has its own bucket.
+- **Money is never decided by the rate limiter.** Spend and budgets are durable rows in PostgreSQL 18 and survive restarts. Each paid request holds its worst case (estimated input plus the full output cap) with one conditional `UPDATE` that also rechecks the key, then settles once at the real cost. Parallel requests cannot overspend: [tests/test_budget_race.py](tests/test_budget_race.py) races them on a real database. If PostgreSQL is down, paid calls get `503 budget_store_unavailable`; there is no unmetered mode.
 
 ### Upstream hardening
 
@@ -129,9 +169,9 @@ httpx through 0.29.0, the latest release, decompresses stacked `Content-Encoding
 
 | Milestone | Slices | State |
 |---|---|---|
-| 1. Proxy vertical slice | S0 skeleton and mock, S1 proxy and streaming | Built; 82 tests |
-| 2. Keys and ledger | S2: hashed team keys, PostgreSQL 18 on 127.0.0.1:5434, micro-USD ledger | Next |
-| 3. Limits and budget | S3: per-team limits, reserve and settle with race tests | |
+| 1. Proxy vertical slice | S0 skeleton and mock, S1 proxy and streaming | Built |
+| 2. Keys, ledger and budget | S2: hashed team keys, PostgreSQL 18 on 127.0.0.1:5434, micro-USD ledger; the budget half of S3: per-team limits, reserve and settle with race tests | Built; 176 tests |
+| 3. Limits and budget | Rest of S3 | |
 | 4. Failover | S4: ordered targets, breaker, scenario table | |
 | 5. Demo | S5: `/metrics`, load script, demo | |
 
