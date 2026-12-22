@@ -1,0 +1,41 @@
+# Every setting has a default here and a line in docs/CONFIGURATION.md.
+# Secrets never go in this file: they are named by *_env keys and read from .env.
+# Defaults are starting points [VERIFY], not tuned values.
+
+env: dev                      # dev only in Milestone 1: there is no caller auth yet
+
+server:
+  host: 127.0.0.1
+  port: 8100
+  max_inflight: 100           # above this, reject at once with 503 capacity
+
+timeouts:
+  connect_ms: 500             # under the Windows refused-connection stall
+  first_event_ms: 10000       # per attempt, until the first visible event (the commit point)
+  stream_idle_ms: 20000       # longest gap between upstream events after commit
+  total_ms: 120000            # whole request
+
+limits:
+  backend: memory             # memory = in-process token bucket, per process, reset on restart
+  default_rpm: 60             # sustained requests per minute per caller
+  burst: 10                   # bucket size: requests allowed back to back
+  max_keys: 10000             # idle full buckets are evicted above this
+
+providers:
+  - name: mock-a
+    kind: openai_compat
+    base_url: http://127.0.0.1:8190/v1
+    api_key_env: null         # the mock takes no key
+  - name: mock-b
+    kind: openai_compat
+    base_url: http://127.0.0.1:8191/v1
+    api_key_env: null
+
+models:
+  - alias: demo-chat
+    default_max_output: 256   # sent upstream when the caller sends no output cap
+    targets:                  # ordered; Milestone 1 uses only the first (failover is Milestone 4)
+      - provider: mock-a
+        model: mock-small
+      - provider: mock-b
+        model: mock-small

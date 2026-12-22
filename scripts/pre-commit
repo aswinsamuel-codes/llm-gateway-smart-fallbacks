@@ -1,0 +1,5 @@
+#!/bin/sh
+# Secret scan on staged files. Install once: cp scripts/pre-commit .git/hooks/pre-commit
+files=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$files" ] && exit 0
+exec uv run detect-secrets-hook --baseline .secrets.baseline $files
