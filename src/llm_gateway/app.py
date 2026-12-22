@@ -118,7 +118,7 @@ def create_app(
             trust_env=False,  # never route upstream calls through an ambient proxy
         )
         app.state.providers = {
-            p.name: OpenAICompatProvider(p, client) for p in settings.providers
+            p.name: OpenAICompatProvider(p, client, settings.upstream) for p in settings.providers
         }
         try:
             yield
@@ -215,6 +215,7 @@ def create_app(
             deadline=deadline,
             client_wants_usage=prepared.client_wants_usage,
             request_id=request_id,
+            max_event_bytes=settings.upstream.max_event_bytes,
         )
         headers["Cache-Control"] = "no-cache"
         headers["X-Accel-Buffering"] = "no"

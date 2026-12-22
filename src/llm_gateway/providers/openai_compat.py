@@ -2,37 +2,70 @@
 
 Only the provider's own credential and ``Content-Type`` are sent upstream. Caller
 headers (their key, ``traceparent``, cookies) are never forwarded.
+
+Memory safety (CVE-2026-142228, CWE-409): httpx through 0.29.0 decompresses stacked
+``Content-Encoding`` layers without a bound, so one small network read can expand to
+gigabytes. No patched httpx exists (0.29.0 is the latest release on 2026-12-22), so:
+
+1. the gateway asks for ``Accept-Encoding: identity``;
+2. any response that still declares an encoding other than identity is refused
+   *before* a body byte is read, so httpx's decoders never run;
+3. bodies are read with ``aiter_raw`` (never decoded) under a byte cap, and streams
+   are split into lines by a capped reader instead of ``aiter_lines``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from dataclasses import dataclass
 from typing import Any
 
+import anyio
 import httpx
 
 from llm_gateway.api.errors import GatewayError
-from llm_gateway.config import ProviderSettings, TimeoutSettings, env
+from llm_gateway.config import ProviderSettings, TimeoutSettings, UpstreamSettings, env
 
 log = logging.getLogger("llm_gateway.upstream")
 
 _MAX_ERROR_BODY = 16_384
+_IDENTITY = {"", "identity"}
 
 
-@dataclass(frozen=True, slots=True)
-class Attempt:
-    provider: str
-    model: str
+class ResponseTooLarge(Exception):
+    """An upstream body exceeded its byte cap."""
+
+
+def check_identity_encoding(provider: str, resp: httpx.Response) -> None:
+    """Refuse any declared content coding before the body is touched."""
+    encoding = resp.headers.get("content-encoding", "").strip().lower()
+    if encoding not in _IDENTITY:
+        log.warning("upstream sent a compressed body provider=%s encoding=%.64s",
+                    provider, encoding)
+        raise GatewayError(502, "upstream_error",
+                           "the upstream provider sent a compressed response, which is refused",
+                           type_="server_error")
+
+
+async def read_raw_capped(resp: httpx.Response, cap: int) -> bytes:
+    """Read the undecoded body, raising :class:`ResponseTooLarge` past ``cap`` bytes."""
+    out = bytearray()
+    async for part in resp.aiter_raw():
+        out += part
+        if len(out) > cap:
+            raise ResponseTooLarge
+    return bytes(out)
 
 
 class OpenAICompatProvider:
-    def __init__(self, settings: ProviderSettings, client: httpx.AsyncClient) -> None:
+    def __init__(self, settings: ProviderSettings, client: httpx.AsyncClient,
+                 limits: UpstreamSettings | None = None) -> None:
         self.name = settings.name
         self._url = settings.base_url.rstrip("/") + "/chat/completions"
         self._api_key_env = settings.api_key_env
         self._client = client
+        self.limits = limits or UpstreamSettings()
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
@@ -53,17 +86,13 @@ class OpenAICompatProvider:
         c = t.connect_ms / 1000
         return httpx.Timeout(connect=c, read=read_s, write=c, pool=c)
 
-    async def complete(
-        self, body: dict[str, Any], timeouts: TimeoutSettings, remaining_s: float
-    ) -> dict[str, Any]:
-        """Non-streaming call. The whole response must arrive within ``remaining_s``."""
+    async def _send(self, body: dict[str, Any], http_timeout: httpx.Timeout) -> httpx.Response:
+        request = self._client.build_request(
+            "POST", self._url, content=json.dumps(body).encode(), headers=self._headers(),
+            timeout=http_timeout,
+        )
         try:
-            resp = await self._client.post(
-                self._url,
-                content=json.dumps(body).encode(),
-                headers=self._headers(),
-                timeout=self._timeout(timeouts, remaining_s),
-            )
+            return await self._client.send(request, stream=True)
         except httpx.ConnectTimeout as exc:
             # On Windows a refused port shows up as a connect timeout: unreachable, not slow.
             raise _unavailable(self.name, exc) from exc
@@ -71,10 +100,45 @@ class OpenAICompatProvider:
             raise _timeout_error(self.name, exc) from exc
         except httpx.TransportError as exc:
             raise _unavailable(self.name, exc) from exc
-        if resp.status_code != 200:
-            raise map_upstream_status(self.name, resp.status_code, resp.content, resp.headers)
+
+    async def _raise_for_status(self, resp: httpx.Response) -> None:
+        """Map a non-200 answer. Reads at most a small, undecoded error body."""
+        if resp.status_code == 200:
+            return
+        content = b""
         try:
-            data = resp.json()
+            if resp.headers.get("content-encoding", "").strip().lower() in _IDENTITY:
+                try:
+                    content = await read_raw_capped(resp, _MAX_ERROR_BODY)
+                except (ResponseTooLarge, httpx.TransportError):
+                    content = b""
+        finally:
+            await _close(resp)
+        raise map_upstream_status(self.name, resp.status_code, content, resp.headers)
+
+    async def complete(
+        self, body: dict[str, Any], timeouts: TimeoutSettings, remaining_s: float
+    ) -> dict[str, Any]:
+        """Non-streaming call. The whole response must arrive within ``remaining_s``."""
+        try:
+            async with asyncio.timeout(remaining_s):
+                resp = await self._send(body, self._timeout(timeouts, remaining_s))
+                await self._raise_for_status(resp)
+                try:
+                    check_identity_encoding(self.name, resp)
+                    raw = await read_raw_capped(resp, self.limits.max_response_bytes)
+                except ResponseTooLarge:
+                    raise _bad_upstream(self.name, "response exceeds max_response_bytes") from None
+                except httpx.TimeoutException as exc:
+                    raise _timeout_error(self.name, exc) from exc
+                except httpx.TransportError as exc:
+                    raise _bad_upstream(self.name, "response interrupted") from exc
+                finally:
+                    await _close(resp)
+        except TimeoutError as exc:
+            raise _timeout_error(self.name, exc) from None
+        try:
+            data = json.loads(raw)
         except ValueError as exc:
             raise _bad_upstream(self.name, "response is not JSON") from exc
         if not isinstance(data, dict) or not isinstance(data.get("choices"), list):
@@ -82,44 +146,26 @@ class OpenAICompatProvider:
         return data
 
     async def open_stream(self, body: dict[str, Any], timeouts: TimeoutSettings) -> httpx.Response:
-        """Open a streaming call and check its status. The caller owns ``aclose()``.
+        """Open a streaming call and check status and encoding. The caller owns ``aclose()``.
 
         No httpx read timeout here: the relay applies first-event and idle deadlines
         itself, so a ping cannot keep a stalled stream alive and a slow read is never
         cut in the middle of a frame.
         """
-        request = self._client.build_request(
-            "POST",
-            self._url,
-            content=json.dumps(body).encode(),
-            headers=self._headers(),
-            timeout=self._timeout(timeouts, None),
-        )
+        resp = await self._send(body, self._timeout(timeouts, None))
+        await self._raise_for_status(resp)
         try:
-            resp = await self._client.send(request, stream=True)
-        except httpx.ConnectTimeout as exc:
-            # On Windows a refused port shows up as a connect timeout: unreachable, not slow.
-            raise _unavailable(self.name, exc) from exc
-        except httpx.TimeoutException as exc:
-            raise _timeout_error(self.name, exc) from exc
-        except httpx.TransportError as exc:
-            raise _unavailable(self.name, exc) from exc
-        if resp.status_code != 200:
-            try:
-                content = await _read_capped(resp)
-            finally:
-                await resp.aclose()
-            raise map_upstream_status(self.name, resp.status_code, content, resp.headers)
+            check_identity_encoding(self.name, resp)
+        except GatewayError:
+            await _close(resp)
+            raise
         return resp
 
 
-async def _read_capped(resp: httpx.Response) -> bytes:
-    out = bytearray()
-    async for part in resp.aiter_bytes():
-        out += part
-        if len(out) >= _MAX_ERROR_BODY:
-            break
-    return bytes(out[:_MAX_ERROR_BODY])
+async def _close(resp: httpx.Response) -> None:
+    # Shielded: a cancelled request must still release its upstream connection.
+    with anyio.CancelScope(shield=True):
+        await resp.aclose()
 
 
 def _timeout_error(provider: str, exc: Exception) -> GatewayError:

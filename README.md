@@ -121,11 +121,15 @@ Install the secret-scan hook once per clone with `cp scripts/pre-commit .git/hoo
 - The current backend is an **in-memory token bucket: limits are per process and reset on restart.** Run one worker. Milestone 1 has no caller keys, so all callers share one bucket.
 - **Money is never decided by the rate limiter.** Durable spend and budget ledgers belong to PostgreSQL 18 (Milestone 2 on), and they survive restarts.
 
+### Upstream hardening
+
+httpx through 0.29.0, the latest release, decompresses stacked `Content-Encoding` layers without a bound ([CVE-2026-142228](https://nvd.nist.gov/vuln/detail/CVE-2026-142228), CWE-409); on this machine one 64 KiB read of a 0.3 KiB body cost 192 MiB. Until a fixed httpx ships, the gateway asks providers for `identity`, refuses any encoded body before reading it, reads raw bytes under `upstream.max_response_bytes`, and splits stream lines itself under `upstream.max_event_bytes`. [tests/test_hardening.py](tests/test_hardening.py) reproduces the issue against unguarded httpx and checks the gateway's peak memory stays under 8 MiB.
+
 ### Milestones
 
 | Milestone | Slices | State |
 |---|---|---|
-| 1. Proxy vertical slice | S0 skeleton and mock, S1 proxy and streaming | Built; 68 tests |
+| 1. Proxy vertical slice | S0 skeleton and mock, S1 proxy and streaming | Built; 82 tests |
 | 2. Keys and ledger | S2: hashed team keys, PostgreSQL 18 on 127.0.0.1:5434, micro-USD ledger | Next |
 | 3. Limits and budget | S3: per-team limits, reserve and settle with race tests | |
 | 4. Failover | S4: ordered targets, breaker, scenario table | |

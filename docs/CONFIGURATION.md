@@ -16,6 +16,8 @@ Settings live in [`config.yaml`](../config.yaml), or in the file named by `LLM_G
 | `limits.default_rpm` | `60` | Sustained requests per minute per caller (refill rate) |
 | `limits.burst` | `10` | Bucket size: requests allowed back to back |
 | `limits.max_keys` | `10000` | Buckets kept in memory. Above it, full (idle) buckets are dropped, which changes nothing |
+| `upstream.max_response_bytes` | `8388608` | Largest non-streaming provider body read into memory (8 MiB). Larger is a `502 upstream_error` |
+| `upstream.max_event_bytes` | `1048576` | Largest single SSE line or event from a provider (1 MiB). Larger ends the stream with `stream_interrupted` (or `502` before commit) |
 | `providers[].name` | `mock-a`, `mock-b` | Provider id, shown in `X-Gateway-Provider` |
 | `providers[].kind` | `openai_compat` | Wire format. Only OpenAI-compatible in Milestone 1 |
 | `providers[].base_url` | `http://127.0.0.1:8190/v1` | Base URL. Use `127.0.0.1`, not `localhost`, on Windows |
@@ -23,5 +25,7 @@ Settings live in [`config.yaml`](../config.yaml), or in the file named by `LLM_G
 | `models[].alias` | `demo-chat` | Name callers send as `model` |
 | `models[].default_max_output` | `256` | Output cap sent upstream when the caller sends none |
 | `models[].targets` | `mock-a`, then `mock-b` | Ordered `provider` + upstream `model`. Milestone 1 uses the first only |
+
+A provider response that declares any `Content-Encoding` other than `identity` is refused before its body is read (CVE-2026-142228: httpx through 0.29.0 decompresses without a bound). The gateway always asks for `identity`.
 
 Rate limits are not budgets. Spend and budgets are durable rows in PostgreSQL from Milestone 2 on.

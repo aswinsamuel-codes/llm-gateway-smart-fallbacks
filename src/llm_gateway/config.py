@@ -64,6 +64,12 @@ class LimitSettings(_Strict):
     max_keys: int = Field(10_000, ge=1)
 
 
+class UpstreamSettings(_Strict):
+    # Caps on what a provider may make the gateway hold in memory (CVE-2026-142228).
+    max_response_bytes: int = Field(8_388_608, ge=1024)
+    max_event_bytes: int = Field(1_048_576, ge=1024)
+
+
 class ProviderSettings(_Strict):
     name: str
     kind: Literal["openai_compat"] = "openai_compat"
@@ -87,6 +93,7 @@ class Settings(_Strict):
     server: ServerSettings = ServerSettings()
     timeouts: TimeoutSettings = TimeoutSettings()
     limits: LimitSettings = LimitSettings()
+    upstream: UpstreamSettings = UpstreamSettings()
     providers: list[ProviderSettings] = Field(min_length=1)
     models: list[ModelSettings] = Field(min_length=1)
 

@@ -43,6 +43,7 @@ def test_every_setting_is_documented():
     keys = ["env", "server.host", "server.port", "server.max_inflight", "timeouts.connect_ms",
             "timeouts.first_event_ms", "timeouts.stream_idle_ms", "timeouts.total_ms",
             "limits.backend", "limits.default_rpm", "limits.burst", "limits.max_keys",
+            "upstream.max_response_bytes", "upstream.max_event_bytes",
             "providers[].name", "providers[].kind", "providers[].base_url",
             "providers[].api_key_env", "models[].alias", "models[].default_max_output",
             "models[].targets"]

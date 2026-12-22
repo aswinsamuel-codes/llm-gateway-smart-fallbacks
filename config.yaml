@@ -21,6 +21,12 @@ limits:
   burst: 10                   # bucket size: requests allowed back to back
   max_keys: 10000             # idle full buckets are evicted above this
 
+upstream:
+  # Memory caps against hostile or broken providers (CVE-2026-142228). Compressed
+  # responses are always refused; these bound what an uncompressed one may cost.
+  max_response_bytes: 8388608 # non-streaming body, 8 MiB
+  max_event_bytes: 1048576    # one SSE line or event, 1 MiB
+
 providers:
   - name: mock-a
     kind: openai_compat

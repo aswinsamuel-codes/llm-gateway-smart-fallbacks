@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import re
+import zlib
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -45,11 +46,38 @@ SCENARIOS: dict[str, set[str]] = {
     "malformed_event": {"at_event", "output_tokens"},
     "missing_usage": {"output_tokens", "event_interval_ms"},
     "split_frames": {"output_tokens", "event_interval_ms"},
+    # Hostile providers, for the CVE-2026-142228 guards:
+    "compressed": {"layers", "mb", "status"},  # stacked-gzip bomb with matching Content-Encoding
+    "oversized": {"kb"},  # plain JSON body of about kb KiB
+    "long_event": {"kb", "after_events"},  # one SSE line of kb KiB that never ends
 }
 DEFAULT_OUTPUT_TOKENS = 12
 MARKER = re.compile(r"\[\[mock:([a-z_]+)((?:\s+[a-z_]+=[^\s\]]+)*)\s*\]\]")
 POLL_S = 0.02
 HANG_LIMIT_S = 600.0
+
+
+_BOMBS: dict[tuple[int, int], bytes] = {}
+
+
+def gzip_bomb(layers: int, mb: int) -> bytes:
+    """``mb`` MiB of zeros under ``layers`` gzip layers, built in chunks (never held whole)."""
+    key = (layers, mb)
+    if key not in _BOMBS:
+        data: bytes | None = None
+        for layer in range(layers):
+            comp = zlib.compressobj(9, zlib.DEFLATED, 31)
+            out = bytearray()
+            if layer == 0:
+                block = bytes(1 << 20)
+                for _ in range(mb):
+                    out += comp.compress(block)
+            else:
+                out += comp.compress(data or b"")
+            out += comp.flush()
+            data = bytes(out)
+        _BOMBS[key] = data or b""
+    return _BOMBS[key]
 
 
 class ScenarioError(ValueError):
@@ -267,6 +295,23 @@ def create_mock_app(seed: str = "mock") -> FastAPI:
                                            "code": str(status)}},
                                 status_code=status, headers=headers)
 
+        if scenario.name == "compressed":
+            layers = scenario.int("layers", 2)
+            media = "text/event-stream" if stream else "application/json"
+            entry["completed"] = True
+            return Response(gzip_bomb(layers, scenario.int("mb", 64)),
+                            status_code=scenario.int("status", 200), media_type=media,
+                            headers={"Content-Encoding": ", ".join(["gzip"] * layers)})
+
+        if scenario.name == "oversized":
+            filler = "x" * (scenario.int("kb", 64) * 1024)
+            out = json.dumps({"id": "big", "object": "chat.completion", "created": 0, "model": model,
+                              "choices": [{"index": 0, "finish_reason": "stop",
+                                           "message": {"role": "assistant", "content": filler}}]}).encode()
+            entry["bytes_sent"] = len(out)
+            entry["completed"] = True
+            return Response(out, media_type="application/json")
+
         if scenario.name == "hang_headers":
             await wait_while(request, gen, lambda: True, HANG_LIMIT_S)
             entry["client_disconnected"] = True
@@ -330,6 +375,12 @@ def create_mock_app(seed: str = "mock") -> FastAPI:
         cut = len(frames)
         if scenario.name in ("truncated", "stall_midstream"):
             cut = scenario.int("after_events", 3)
+        if scenario.name == "long_event":
+            # Valid frames, then one line that keeps growing and never ends.
+            cut = scenario.int("after_events", 0)
+            line = b"data: " + b"y" * (scenario.int("kb", 2048) * 1024)
+            frames = [*frames[:cut], *(line[j:j + 65536] for j in range(0, len(line), 65536))]
+            cut = len(frames)
         bad_at = scenario.int("at_event", 2) if scenario.name == "malformed_event" else -1
 
         async def body_iter() -> AsyncIterator[bytes]:

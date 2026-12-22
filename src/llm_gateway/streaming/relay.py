@@ -23,7 +23,14 @@ import anyio
 import httpx
 
 from llm_gateway.api.errors import GatewayError, sse_error_event
-from llm_gateway.streaming.sse import has_finish, is_usage_only, is_visible, iter_sse_data
+from llm_gateway.streaming.sse import (
+    SSEProtocolError,
+    has_finish,
+    is_usage_only,
+    is_visible,
+    iter_lines_capped,
+    iter_sse_data,
+)
 
 log = logging.getLogger("llm_gateway.stream")
 
@@ -113,7 +120,7 @@ class CommittedStream:
                     data = pending.result()
                 except StopAsyncIteration:
                     break
-                except (httpx.TransportError, httpx.StreamError):
+                except (httpx.TransportError, httpx.StreamError, SSEProtocolError):
                     yield self._fail("stream_interrupted", "the upstream stream was interrupted")
                     return
                 finally:
@@ -159,9 +166,11 @@ async def commit(
     deadline: float,
     client_wants_usage: bool,
     request_id: str,
+    max_event_bytes: int,
 ) -> CommittedStream:
     """Read until the first visible event or fail. On failure the upstream is closed."""
-    events = iter_sse_data(resp.aiter_lines())
+    # aiter_raw, never aiter_lines/aiter_bytes: httpx must not decode anything.
+    events = iter_sse_data(iter_lines_capped(resp.aiter_raw(), max_event_bytes), max_event_bytes)
     buffered: list[str] = []
     budget = min(first_event_s, deadline - time.monotonic())
     try:
@@ -191,8 +200,9 @@ async def commit(
         raise GatewayError(504, "deadline_exceeded",
                            "the upstream provider sent no output in time",
                            type_="server_error") from None
-    except (httpx.TransportError, httpx.StreamError):
-        await resp.aclose()
+    except (httpx.TransportError, httpx.StreamError, SSEProtocolError):
+        with anyio.CancelScope(shield=True):
+            await resp.aclose()
         raise GatewayError(502, "upstream_error", "the upstream stream was interrupted",
                            type_="server_error") from None
     except BaseException:
